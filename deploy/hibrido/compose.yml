@@ -1,0 +1,48 @@
+name: imperial-hibrido
+services:
+  banco:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    command: [postgres, -c, wal_keep_size=1024MB]
+    environment:
+      POSTGRES_USER: imperial
+      POSTGRES_DB: imperial_erp
+      POSTGRES_PASSWORD: ${DB_KEY:?}
+      REPL_KEY: ${REPL_KEY:?}
+      READ_KEY: ${READ_KEY:?}
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - dados:/var/lib/postgresql/data
+      - ./iniciar-banco.sh:/docker-entrypoint-initdb.d/01-imperial.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "imperial", "-d", "imperial_erp"]
+      interval: 5s
+      retries: 20
+      timeout: 3s
+  erp:
+    build:
+      context: ../..
+      dockerfile: deploy/hibrido/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      banco:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3100:3000"
+    environment:
+      NODE_ENV: production
+      IMPERIAL_HIBRIDO: "1"
+      DATABASE_URL: postgresql://imperial:${DB_KEY:?}@banco:5432/imperial_erp
+      JWT_SECRET: ${ACCESS_KEY:?}
+      JWT_REFRESH_SECRET: ${REFRESH_KEY:?}
+      WEB_ORIGIN: http://localhost:3100
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost:3100}
+    command: ["sh", "-ec", "npm run db:deploy -w @imperial/api && exec node apps/api/dist/src/main.js"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+volumes:
+  dados:

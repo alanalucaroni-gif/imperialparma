@@ -1,3 +1,4 @@
+import { planejar } from "./planejamento.js";
 import { BadRequestException, Injectable, NotFoundException, UnauthorizedException } from "@nestjs/common";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { CotacaoStatus, ParticipacaoCotacaoStatus, Prisma } from "../generated/prisma/client.js";
@@ -30,21 +31,41 @@ export class CotacoesService {
     ]);
     const emCotacao = new Map<string, string>();
     for (const cotacao of cotacoes as any[]) if (!([CotacaoStatus.FINALIZADA, CotacaoStatus.ENCERRADA, CotacaoStatus.CANCELADA, CotacaoStatus.VENCIDA] as CotacaoStatus[]).includes(cotacao.status)) for (const item of cotacao.itens) emCotacao.set(item.insumoId, cotacao.codigo);
-    const sugestoes = insumos.map(item => {
-      const atual = Number(n(item.quantidade).toFixed(3)), minimo = Number(n(item.estoqueMinimo).toFixed(3)), quantidadeSugerida = Number(Math.max(0, minimo - atual).toFixed(3)), ultimo = item.historicoPrecos[0], cotacaoCodigo = emCotacao.get(item.id) || null;
-      return { id: item.id, codigo: item.codigo, nome: item.nome, categoria: item.categoria, unidade: item.unidade, estoqueAtual: atual, estoqueMinimo: minimo, quantidadeSugerida, ultimoValorCompra: ultimo ? n(ultimo.precoUnitario) : n(item.ultimoCustoCompra ?? item.custoUnitario), ultimoFornecedor: item.ultimoFornecedor?.nome || null, ultimaCompraEm: item.ultimaCompraEm, custoEstimado: quantidadeSugerida * n(item.custoUnitario), prioridade: atual <= 0 ? "critica" : atual < minimo * 0.5 ? "alta" : "normal", statusCotacao: cotacaoCodigo ? "em_cotacao" : "sem_cotacao", cotacaoCodigo };
-    }).filter(item => item.estoqueMinimo > 0 && item.estoqueAtual < item.estoqueMinimo);
+    const desde = new Date(agora.getTime() - 29 * 86400000);
+    const [movimentos, entregas, canceladas, preparados] = await Promise.all([
+      this.prisma.movimentacao.findMany({
+        where: { criadoEm: { gte: desde }, OR: [
+          { tipo: "PRODUCAO", origem: "PRODUCAO" },
+          { tipo: "SAIDA", origem: { in: ["VENDA", "MANUAL", "PRODUCAO"] } },
+        ] },
+        select: { insumoId: true, criadoEm: true, saldoAnterior: true, saldoPosterior: true, referenciaId: true, origem: true },
+      }),
+      this.prisma.pedidoCompraItem.findMany({
+        where: { pedidoCompra: { status: { in: ["CONFIRMADO", "AGUARDANDO_ENTREGA"] },
+          dataPrevistaEntrega: { not: null } }, recebimentos: { none: {} } },
+        select: { insumoId: true, unidade: true, quantidade: true, pedidoCompra: { select: { dataPrevistaEntrega: true } } },
+      }),
+      this.prisma.producaoReceita.findMany({ where: { status: "CANCELADA", canceladaEm: { gte: desde } }, select: { id: true } }),
+      this.prisma.receita.findMany({ where: { ativo: true, produtoFinalId: { not: null } }, select: { produtoFinalId: true } }),
+    ]);
+    const internos = new Set(preparados.map(p => p.produtoFinalId));
+    const calcular = planejar(agora, movimentos, entregas, new Set(canceladas.map(c => c.id)));
+    const sugestoes = insumos.filter(item => !internos.has(item.id)).map(item => {
+      const plano = calcular(item);
+      const atual = Number(n(item.quantidade).toFixed(3)), minimo = Number(n(item.estoqueMinimo).toFixed(3)), quantidadeSugerida = plano.quantidadeSugerida, ultimo = item.historicoPrecos[0], cotacaoCodigo = emCotacao.get(item.id) || null;
+      return { id: item.id, codigo: item.codigo, nome: item.nome, categoria: item.categoria, unidade: item.unidade, estoqueAtual: atual, estoqueMinimo: minimo, ...plano, ultimoValorCompra: ultimo ? n(ultimo.precoUnitario) : n(item.ultimoCustoCompra ?? item.custoUnitario), ultimoFornecedor: item.ultimoFornecedor?.nome || null, ultimaCompraEm: item.ultimaCompraEm, custoEstimado: quantidadeSugerida * n(item.custoUnitario), prioridade: atual <= 0 ? "critica" : atual < minimo * 0.5 ? "alta" : "normal", statusCotacao: cotacaoCodigo ? "em_cotacao" : "sem_cotacao", cotacaoCodigo };
+    }).filter(item => item.quantidadeSugerida > 0);
     const apresentadas = (cotacoes as any[]).map(item => this.apresentar(item));
     const vencendo = apresentadas.filter(item => ["aguardando", "enviada", "respondida"].includes(item.status) && item.prazoResposta && new Date(item.prazoResposta).getTime() <= agora.getTime() + 86400000).length;
     const atrasados = pedidos.filter(item => item.dataPrevistaEntrega && new Date(item.dataPrevistaEntrega) < agora && !["RECEBIDO", "CANCELADO"].includes(item.status)).length;
     const ultimaRespostaEm = (cotacoes as any[]).flatMap(item => item.propostas.map((p: any) => p.respondidaEm)).filter(Boolean).sort((x, y) => new Date(y!).getTime() - new Date(x!).getTime())[0] || null;
     const alertas = [
-      ...(sugestoes.length ? [{ tipo: "estoque_minimo", quantidade: sugestoes.length, mensagem: sugestoes.length + " produto(s) abaixo do estoque minimo." }] : []),
+      ...(sugestoes.length ? [{ tipo: "estoque_minimo", quantidade: sugestoes.length, mensagem: sugestoes.length + " produto(s) para repor nos próximos 7 dias." }] : []),
       ...(vencendo ? [{ tipo: "cotacao_vencendo", quantidade: vencendo, mensagem: vencendo + " cotacao(oes) proxima(s) do vencimento." }] : []),
       ...(atrasados ? [{ tipo: "pedido_atrasado", quantidade: atrasados, mensagem: atrasados + " pedido(s) com entrega atrasada." }] : []),
       ...(recebimentosPendentes ? [{ tipo: "entrada_pendente", quantidade: recebimentosPendentes, mensagem: recebimentosPendentes + " recebimento(s) aguardando entrada no estoque." }] : []),
     ];
-    return { atualizadoEm: agora, ultimaRespostaEm, alertas, sugestoes, cotacoes: apresentadas, pedidos: pedidos.map(item => this.apresentarPedido(item)), fornecedores: fornecedores.map(f => ({ id: f.id, nome: f.nome, telefone: f.whatsapp || f.telefone, cnpj: f.cnpj, categoria: f.categoria, formaPagamento: f.formaPagamento, prazoPagamento: f.prazoPagamento, avaliacao: f.avaliacao == null ? null : n(f.avaliacao), totalCompras: f._count.pedidos, ultimoPreco: f.historicoPrecos[0] ? n(f.historicoPrecos[0].precoUnitario) : null, ultimaCompraEm: f.historicoPrecos[0]?.criadoEm || null })), indicadores: { abaixoMinimo: sugestoes.length, aguardandoResposta: apresentadas.filter(item => ["aguardando", "enviada"].includes(item.status)).length, finalizadas: apresentadas.filter(item => item.status === "finalizada").length, pedidosAguardando: pedidos.filter(item => !["RECEBIDO", "CANCELADO"].includes(item.status)).length, economiaAcumulada: apresentadas.reduce((total, item) => total + n(item.economiaTotal), 0) } };
+    return { atualizadoEm: agora, ultimaRespostaEm, alertas, sugestoes, cotacoes: apresentadas, pedidos: pedidos.map(item => this.apresentarPedido(item)), fornecedores: fornecedores.map(f => ({ id: f.id, nome: f.nome, telefone: f.whatsapp || f.telefone, cnpj: f.cnpj, categoria: f.categoria, formaPagamento: f.formaPagamento, prazoPagamento: f.prazoPagamento, avaliacao: f.avaliacao == null ? null : n(f.avaliacao), totalCompras: f._count.pedidos, ultimoPreco: f.historicoPrecos[0] ? n(f.historicoPrecos[0].precoUnitario) : null, ultimaCompraEm: f.historicoPrecos[0]?.criadoEm || null })), indicadores: { abaixoMinimo: insumos.filter(i => n(i.quantidade) < n(i.estoqueMinimo)).length, aguardandoResposta: apresentadas.filter(item => ["aguardando", "enviada"].includes(item.status)).length, finalizadas: apresentadas.filter(item => item.status === "finalizada").length, pedidosAguardando: pedidos.filter(item => !["RECEBIDO", "CANCELADO"].includes(item.status)).length, economiaAcumulada: apresentadas.reduce((total, item) => total + n(item.economiaTotal), 0) } };
   }
 
   async listarFornecedores() {
@@ -113,6 +134,8 @@ export class CotacoesService {
   }
 
   async enviarWhatsapp(codigo: string, usuarioId?: string) {
+    if (process.env.IMPERIAL_HIBRIDO === "1" && !process.env.PUBLIC_APP_URL?.startsWith("https://"))
+      throw new BadRequestException("Configure o endereço HTTPS público do formulário antes de enviar.");
     const cotacao: any = await this.prisma.cotacao.findUnique({ where: { codigo }, include: this.incluirCotacao() });
     if (!cotacao) throw new NotFoundException("Cotação não encontrada.");
     if (encerrada(cotacao.status)) throw new BadRequestException("Esta cotação já foi encerrada.");
@@ -182,6 +205,10 @@ export class CotacoesService {
         indice += 1;
         const participacao = grupo[0].participacao;
         const subtotal = grupo.reduce((total, atual) => total + n(atual.item.quantidadeSolicitada) * n(atual.proposta.precoUnitario), 0);
+        if (subtotal + 1e-8 < n(participacao.valorMinimoPedido))
+          throw new BadRequestException("A seleção não alcança o pedido mínimo do fornecedor.");
+        if (grupo.some(({item,proposta}) => n(item.quantidadeSolicitada) < n(proposta.quantidadeMinima)))
+          throw new BadRequestException("Verifique a quantidade mínima exigida por produto.");
         const freteOriginal = n(participacao.frete), desconto = n(participacao.desconto), acrescimos = n(participacao.acrescimos);
         const frete = n(participacao.freteGratisAcima) > 0 && subtotal >= n(participacao.freteGratisAcima) ? 0 : freteOriginal;
         const valorTotal = Math.max(0, subtotal + frete + acrescimos - desconto);
@@ -202,6 +229,22 @@ export class CotacoesService {
   async listarPedidos() { const pedidos = await this.prisma.pedidoCompra.findMany({ include: { fornecedor: true, cotacao: true, itens: { include: { insumo: true } }, recebimentos: { include: { itens: true } } }, orderBy: { criadoEm: "desc" } }); return { data: pedidos.map(item => this.apresentarPedido(item)) }; }
   async pdfPedido(id: string) { const pedido = await this.prisma.pedidoCompra.findUnique({ where: { id }, select: { codigo: true, pdfArquivo: true, pdfNome: true } }); if (!pedido?.pdfArquivo) throw new NotFoundException("PDF do pedido não encontrado."); return { arquivo: Buffer.from(pedido.pdfArquivo), nome: pedido.pdfNome || pedido.codigo + ".pdf" }; }
 
+
+  async confirmarEntrega(id: string, data: string, usuarioId: string) {
+    const hoje = new Intl.DateTimeFormat("sv-SE", {timeZone:"America/Sao_Paulo"}).format(new Date());
+    if (typeof data !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(data) || data < hoje ||
+        !Number.isFinite(Date.parse(data)) || new Date(data).toISOString().slice(0,10) !== data)
+      throw new BadRequestException("Informe uma data de entrega válida a partir de hoje.");
+    return this.prisma.$transaction(async tx => {
+      const alterado = await tx.pedidoCompra.updateMany({
+        where: { id, status: {in:["GERADO","ENVIADO","CONFIRMADO","AGUARDANDO_ENTREGA","PENDENTE"]}, recebimentos: {none:{}} },
+        data: {status:"CONFIRMADO", dataPrevistaEntrega:new Date(data)},
+      });
+      if (!alterado.count) throw new BadRequestException("Pedido indisponível para confirmação. Atualize a lista.");
+      await tx.compraAuditoria.create({data:{entidade:"PEDIDO_COMPRA",entidadeId:id,acao:"ENTREGA_PREVISTA",usuarioId,detalhes:{data}}});
+      return {id,data};
+    });
+  }
 
   async enviarPedidoWhatsapp(id: string, usuarioId?: string) {
     const pedido = await this.prisma.pedidoCompra.findUnique({ where: { id }, include: { fornecedor: true, cotacao: true, itens: { include: { insumo: true } } } });

@@ -1,0 +1,26 @@
+name: imperial-nuvem
+services:
+  replica:
+    image: postgres:17-alpine
+    network_mode: host
+    restart: unless-stopped
+    user: postgres
+    environment:
+      REPL_KEY: ${REPL_KEY:?}
+      PGDATA: /var/lib/postgresql/data/standby
+    volumes:
+      - espelho:/var/lib/postgresql/data
+      - ./replica.sh:/opt/replica.sh:ro
+    entrypoint: ["sh","/opt/replica.sh"]
+  consulta:
+    build:
+      context: ../..
+      dockerfile: deploy/hibrido/Dockerfile
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      READ_KEY: ${READ_KEY:?}
+      PANEL_KEY: ${PANEL_KEY:?}
+    command: ["node","painel.mjs"]
+volumes:
+  espelho:

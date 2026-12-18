@@ -20,6 +20,10 @@ export class CotacoesController {
   @Get("painel") @Permissions("compras.cotacoes.visualizar") painel() { return this.cotacoes.painel(); }
   @Get("fornecedores/ativos") @Permissions("compras.cotacoes.visualizar") fornecedores() { return this.cotacoes.listarFornecedores(); }
   @Post("fornecedores") @Permissions("compras.cotacoes.criar") cadastrarFornecedor(@Body() dto: CadastrarFornecedorCotacaoDto) { return this.cotacoes.cadastrarFornecedor(dto); }
+  @Post("pedidos/:id/confirmar-entrega") @Permissions("compras.pedidos.gerar")
+  confirmarEntrega(@Param("id") id: string, @Body("data") data: string, @Req() req: RequestWithUser) {
+    return this.cotacoes.confirmarEntrega(id, data, req.user.id);
+  }
   @Get("pedidos/lista") @Permissions("compras.cotacoes.visualizar") pedidos() { return this.cotacoes.listarPedidos(); }
   @Get("pedidos/:id/pdf") @Permissions("compras.cotacoes.visualizar") async pdf(@Param("id") id: string, @Res({ passthrough: true }) resposta: Response) { const pdf = await this.cotacoes.pdfPedido(id); resposta.setHeader("Content-Type", "application/pdf"); resposta.setHeader("Content-Disposition", `inline; filename="${pdf.nome}"`); return new StreamableFile(pdf.arquivo); }
   @Post("pedidos/:id/enviar-whatsapp") @Permissions("compras.pedidos.gerar") enviarPedidoWhatsapp(@Param("id") id: string, @Req() req: RequestWithUser) { return this.cotacoes.enviarPedidoWhatsapp(id, req.user.id); }

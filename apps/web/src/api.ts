@@ -150,6 +150,9 @@ class ImperialApi {
   reprocessarPedidosIfood() { return this.request<any>("/pedidos-venda/reprocessar", { method: "POST" }); }
   registrarMovimentacaoEstoque(body: any) { return this.request<any>("/estoque/movimentacoes", { method: "POST", body: JSON.stringify(body) }); }
   atualizarEstoqueMinimo(codigo: string, minimo: number) { return this.request<any>(`/estoque/insumos/${codigo}/minimo`, { method: "PATCH", body: JSON.stringify({ minimo }) }); }
+  confirmarEntregaPedido(id: string, data: string) {
+    return this.request<any>(`/cotacoes/pedidos/${id}/confirmar-entrega`, {method:"POST",body:JSON.stringify({data})});
+  }
   getPainelCotacoes() { return this.request<any>("/cotacoes/painel"); }
   getCotacao(codigo: string) { return this.request<any>(`/cotacoes/${codigo}`); }
   getCotacaoPublica(token: string) { return this.request<any>(`/cotacoes-publicas/${token}`); }
